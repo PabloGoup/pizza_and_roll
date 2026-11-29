@@ -1,4 +1,4 @@
-import { endOfDay, startOfDay, startOfMonth, subDays } from "date-fns";
+import { endOfDay, endOfMonth, format, startOfDay, startOfMonth, subDays, subMonths } from "date-fns";
 import { Activity, BanknoteArrowDown, Receipt, ShoppingCart, XCircle } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -9,22 +9,45 @@ import { MetricCard } from "@/components/common/metric-card";
 import { PageHeader } from "@/components/common/page-header";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useDashboardMetrics } from "@/features/dashboard/hooks/use-dashboard";
 import { formatCurrency } from "@/lib/format";
 import type { DashboardRange } from "@/types/domain";
 
 const pieColors = ["#f97316", "#fb923c", "#facc15", "#38bdf8"];
 
-type RangeKey = "hoy" | "ayer" | "7dias" | "mes";
+type RangeKey = "hoy" | "ayer" | "7dias" | "mes" | "mesAnterior" | "otroMes" | "fecha" | "rango";
 
 const RANGE_PRESETS: Array<{ key: RangeKey; label: string }> = [
   { key: "hoy", label: "Hoy" },
   { key: "ayer", label: "Ayer" },
   { key: "7dias", label: "7 días" },
   { key: "mes", label: "Este mes" },
+  { key: "mesAnterior", label: "Mes anterior" },
+  { key: "otroMes", label: "Elegir mes" },
+  { key: "fecha", label: "Elegir día" },
+  { key: "rango", label: "Rango de fechas" },
 ];
 
-function buildRange(key: RangeKey): DashboardRange | undefined {
+// Convierte "AAAA-MM-DD" o "AAAA-MM" en fecha local (sin desfase UTC).
+function parseLocalDate(value: string) {
+  const [year, month, day = 1] = value.split("-").map(Number);
+  return new Date(year, month - 1, day);
+}
+
+function toInputDate(date: Date) {
+  return format(date, "yyyy-MM-dd");
+}
+
+interface CustomSelection {
+  month: string;
+  day: string;
+  rangeFrom: string;
+  rangeTo: string;
+}
+
+function buildRange(key: RangeKey, custom: CustomSelection): DashboardRange | undefined | null {
   const now = new Date();
 
   switch (key) {
@@ -38,21 +61,153 @@ function buildRange(key: RangeKey): DashboardRange | undefined {
       return { from: startOfDay(subDays(now, 6)).toISOString(), to: endOfDay(now).toISOString() };
     case "mes":
       return { from: startOfMonth(now).toISOString(), to: endOfDay(now).toISOString() };
+    case "mesAnterior": {
+      const previous = subMonths(now, 1);
+      return { from: startOfMonth(previous).toISOString(), to: endOfMonth(previous).toISOString() };
+    }
+    case "otroMes": {
+      if (!custom.month) return null;
+      const month = parseLocalDate(custom.month);
+      return { from: startOfMonth(month).toISOString(), to: endOfMonth(month).toISOString() };
+    }
+    case "fecha": {
+      if (!custom.day) return null;
+      const day = parseLocalDate(custom.day);
+      return { from: startOfDay(day).toISOString(), to: endOfDay(day).toISOString() };
+    }
+    case "rango": {
+      if (!custom.rangeFrom || !custom.rangeTo) return null;
+      const fromDate = parseLocalDate(custom.rangeFrom);
+      const toDate = parseLocalDate(custom.rangeTo);
+      const [start, end] = fromDate <= toDate ? [fromDate, toDate] : [toDate, fromDate];
+      return { from: startOfDay(start).toISOString(), to: endOfDay(end).toISOString() };
+    }
   }
 }
 
 export function DashboardPage() {
+  const today = new Date();
   const [rangeKey, setRangeKey] = useState<RangeKey>("hoy");
-  const range = useMemo(() => buildRange(rangeKey), [rangeKey]);
+  const [custom, setCustom] = useState<CustomSelection>({
+    month: format(subMonths(today, 1), "yyyy-MM"),
+    day: toInputDate(today),
+    rangeFrom: toInputDate(startOfMonth(today)),
+    rangeTo: toInputDate(today),
+  });
+  const builtRange = useMemo(() => buildRange(rangeKey, custom), [rangeKey, custom]);
+  const range = builtRange ?? undefined;
   const isToday = rangeKey === "hoy";
-  const metrics = useDashboardMetrics(range);
+  const metrics = useDashboardMetrics(range, builtRange !== null);
+  const updateCustom = (patch: Partial<CustomSelection>) => setCustom((current) => ({ ...current, ...patch }));
+
+  const filters = (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-2">
+        {RANGE_PRESETS.map((preset) => (
+          <Button
+            key={preset.key}
+            variant={rangeKey === preset.key ? "default" : "outline"}
+            size="sm"
+            className="rounded-full"
+            onClick={() => setRangeKey(preset.key)}
+          >
+            {preset.label}
+          </Button>
+        ))}
+      </div>
+
+      {rangeKey === "otroMes" ? (
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="dashboard-month">Mes</Label>
+            <Input
+              id="dashboard-month"
+              type="month"
+              className="w-44"
+              value={custom.month}
+              max={format(today, "yyyy-MM")}
+              onChange={(event) => updateCustom({ month: event.target.value })}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {rangeKey === "fecha" ? (
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="dashboard-day">Día</Label>
+            <Input
+              id="dashboard-day"
+              type="date"
+              className="w-44"
+              value={custom.day}
+              max={toInputDate(today)}
+              onChange={(event) => updateCustom({ day: event.target.value })}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {rangeKey === "rango" ? (
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="dashboard-from">Desde</Label>
+            <Input
+              id="dashboard-from"
+              type="date"
+              className="w-44"
+              value={custom.rangeFrom}
+              max={toInputDate(today)}
+              onChange={(event) => updateCustom({ rangeFrom: event.target.value })}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="dashboard-to">Hasta</Label>
+            <Input
+              id="dashboard-to"
+              type="date"
+              className="w-44"
+              value={custom.rangeTo}
+              max={toInputDate(today)}
+              onChange={(event) => updateCustom({ rangeTo: event.target.value })}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {range && !isToday ? (
+        <p className="text-sm text-muted-foreground">
+          Mostrando del {format(new Date(range.from), "dd/MM/yyyy")} al {format(new Date(range.to), "dd/MM/yyyy")}
+        </p>
+      ) : null}
+    </div>
+  );
+
+  if (builtRange === null) {
+    return (
+      <div className="space-y-6">
+        {filters}
+        <p className="text-sm text-muted-foreground">Selecciona las fechas para ver las ventas.</p>
+      </div>
+    );
+  }
 
   if (metrics.isLoading) {
-    return <LoadingState label="Cargando dashboard operativo..." />;
+    return (
+      <div className="space-y-6">
+        {filters}
+        <LoadingState label="Cargando dashboard operativo..." />
+      </div>
+    );
   }
 
   if (!metrics.data) {
-    return <LoadingState label="No fue posible cargar las métricas." />;
+    return (
+      <div className="space-y-6">
+        {filters}
+        <LoadingState label="No fue posible cargar las métricas." />
+      </div>
+    );
   }
 
   return (
@@ -72,19 +227,7 @@ export function DashboardPage() {
         }
       />
 
-      <div className="flex flex-wrap gap-2">
-        {RANGE_PRESETS.map((preset) => (
-          <Button
-            key={preset.key}
-            variant={rangeKey === preset.key ? "default" : "outline"}
-            size="sm"
-            className="rounded-full"
-            onClick={() => setRangeKey(preset.key)}
-          >
-            {preset.label}
-          </Button>
-        ))}
-      </div>
+      {filters}
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
         <MetricCard

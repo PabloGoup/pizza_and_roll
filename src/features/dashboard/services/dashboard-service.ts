@@ -8,13 +8,13 @@ import type { DashboardMetrics, DashboardRange } from "@/types/domain";
 
 export const dashboardService = {
   async getMetrics(range?: DashboardRange): Promise<DashboardMetrics> {
-    const [orders, closeSummary] = await Promise.all([
-      salesService.listOrders(),
-      cashService.getCurrentCloseSummary(),
-    ]);
-
     const from = range ? new Date(range.from) : startOfDay(new Date());
     const to = range ? new Date(range.to) : endOfDay(new Date());
+
+    const [orders, closeSummary] = await Promise.all([
+      salesService.listOrdersInRange(from.toISOString(), to.toISOString()),
+      cashService.getCurrentCloseSummary(),
+    ]);
 
     const todayOrders = orders.filter((order) => {
       const createdAt = new Date(order.createdAt);
