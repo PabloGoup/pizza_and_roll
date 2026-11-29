@@ -366,32 +366,49 @@ async function listCategoryMap() {
   return value;
 }
 
+// Supabase (PostgREST) devuelve como máximo 1.000 filas por consulta.
+// Se pagina para no perder pedidos cuando el período supera ese límite.
+const ORDERS_PAGE_SIZE = 1000;
+
 async function fetchOrdersFromDatabase(options?: { from?: string; to?: string }) {
   const supabase = getSupabaseClient();
   const categoryMap = await listCategoryMap();
 
-  let query = supabase
-    .from("orders")
-    .select(
-      "*, profiles!cashier_id(full_name), customers(*, customer_addresses(*)), customer_addresses!delivery_address_id(*), order_payments(*), order_items(*, products(name, category_id), product_variants(name), order_item_modifiers(*))",
-    )
-    .order("created_at", { ascending: false });
+  const rows: OrderQueryRow[] = [];
 
-  if (options?.from) {
-    query = query.gte("created_at", options.from);
+  for (let page = 0; ; page += 1) {
+    let query = supabase
+      .from("orders")
+      .select(
+        "*, profiles!cashier_id(full_name), customers(*, customer_addresses(*)), customer_addresses!delivery_address_id(*), order_payments(*), order_items(*, products(name, category_id), product_variants(name), order_item_modifiers(*))",
+      )
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false });
+
+    if (options?.from) {
+      query = query.gte("created_at", options.from);
+    }
+
+    if (options?.to) {
+      query = query.lte("created_at", options.to);
+    }
+
+    const start = page * ORDERS_PAGE_SIZE;
+    const { data, error } = await query.range(start, start + ORDERS_PAGE_SIZE - 1);
+
+    if (error) {
+      throw new Error(formatSupabaseError("No se pudo cargar el historial de ventas.", error));
+    }
+
+    const pageRows = (data ?? []) as unknown as OrderQueryRow[];
+    rows.push(...pageRows);
+
+    if (pageRows.length < ORDERS_PAGE_SIZE) {
+      break;
+    }
   }
 
-  if (options?.to) {
-    query = query.lte("created_at", options.to);
-  }
-
-  const { data, error } = await query;
-
-  if (error) {
-    throw new Error(formatSupabaseError("No se pudo cargar el historial de ventas.", error));
-  }
-
-  return (data as unknown as OrderQueryRow[]).map(
+  return rows.map(
     (row): Order => ({
       id: row.id,
       number: row.number,
@@ -515,6 +532,10 @@ async function findOrCreateCustomer(payload: CustomerOrderPayload) {
 export const salesService = {
   async listOrders() {
     return fetchOrdersFromDatabase();
+  },
+
+  async listOrdersInRange(from: string, to: string) {
+    return fetchOrdersFromDatabase({ from, to });
   },
 
   async listCurrentSessionOrders() {
